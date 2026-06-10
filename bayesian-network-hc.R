@@ -8,16 +8,26 @@ library(dagitty)
 library(ggraph)
 
 plot_dim <- list(width = 1684, height = 1684 * 9/16)
+dir.create('plots')
 
 sysfonts::font_add_google('Space Grotesk', "space_grotesk")
 
 showtext::showtext_auto()
+
+palette <- list(
+    'teal' = '#14b8a6',
+    'pink' = '#ec4899',
+    'grey' = '#888888'
+)
 
 # Data ingest ----
 
 diabetes <- RKaggle::get_dataset('uciml/pima-indians-diabetes-database')
 
 glimpse(diabetes)
+
+
+# Modelling ----
 
 diabetes_hc <- bnlearn::hc(diabetes)
 plot(diabetes_hc)
@@ -60,155 +70,194 @@ diabetes_hc_w_blacklist <- hc(diabetes, blacklist = as.matrix(blacklist))
 plot(diabetes_hc_w_blacklist)
 
 
+# Graphing ----
 
-as.character(diabetes_hc_w_blacklist)
+# Convert bnlearn object to tidygraph
+tg <- bnlearn::arcs(diabetes_hc) %>% 
+  as.data.frame() %>% 
+  tidygraph::as_tbl_graph(directed = TRUE)
+tg_w_bl <- bnlearn::arcs(diabetes_hc_w_blacklist) %>% 
+  as.data.frame() %>% 
+  tidygraph::as_tbl_graph(directed = TRUE)
 
-dag <- dagitty(paste0("dag {", 
-  paste(apply(arcs(diabetes_hc_w_blacklist), 1, function(x) paste(x[1], "->", x[2])), collapse = "; "),
-"}"))
-
-ggdag(dag) +
-  theme_dag() +
-  theme(text = element_text(family = "space_grotesk"))
-
-bn_to_dagify <- function(bn) {
-  
-  arc_df <- as.data.frame(arcs(bn))
-  
-  # Group parents by child
-  formulas <- arc_df %>%
-    group_by(to) %>%
-    summarise(parents = paste(from, collapse = " + ")) %>%
-    mutate(formula_str = paste0(to, " ~ ", parents))
-  
-  # Also add any root nodes (no parents) as isolates
-  all_nodes  <- nodes(bn)
-  root_nodes <- setdiff(all_nodes, arc_df$to)
-  
-  formula_strings <- c(
-    formulas$formula_str#,
-    # root_nodes  # dagify accepts bare node names for roots
-  )
-  
-  # Build the dagify call
-  do.call(dagify, lapply(formula_strings, as.formula))
-  
-}
-dag0 <- bn_to_dagify(diabetes_hc)
-dag    <- bn_to_dagify(diabetes_hc_w_blacklist)
-
-
-
-# override_coords <- function(dagitty, overrides) {
-  
-#   dagitty %>% 
-#     # Replace FROM nodes
-#     left_join(coord_overrides, by = join_by(name), suffix = c('', '_new')) %>% 
-#     mutate(
-#         across(c(x, y), ~coalesce(get(paste0(cur_column(), "_new")), .x))
-#     ) %>% 
-#     select(-x_new, -y_new) %>% 
-#     # Replace TO nodes
-#     left_join(
-#         coord_overrides %>% 
-#           rename(xend = x, yend = y), 
-#         by = join_by(to == name), 
-#         suffix = c('', '_new')
-#     ) %>% 
-#     mutate(
-#         across(c(xend, yend), ~coalesce(get(paste0(cur_column(), "_new")), .x))
-#     ) %>% 
-#     select(-xend_new, -yend_new)
-  
-# }
-
-
-# coord_overrides <- tribble(
-#     ~name, ~x, ~y,
-#     'Outcome', 1, -1,
-# )
-
-# set.seed(5)
-# dag %>%
-#   tidy_dagitty() %>%
-# #   override_coords(coord_overrides) %>% 
-#   ggplot(aes(x = x, y = y, xend = xend, yend = yend)) +
-#   geom_dag_edges_diagonal(edge_colour = "#888888") +
-#   geom_dag_point(colour = "#888888") +
-#   geom_dag_text(colour = "orange", family = "space_grotesk", size = 3) +
-#   theme_dag() +
-#   labs(
-#     title = 'Hello world'
-#   )
-
-tg <- tidygraph::as_tbl_graph(dag)
-
+# Control node positions on the x, y coordinate plane
 node_positions <- tribble(
   ~name,                       ~x,  ~y,
   "Age",                        1,   4,
   "DiabetesPedigreeFunction",   3,   4,
   "Pregnancies",                0,   3,
   "Glucose",                    2,   3,
-  "BMI",                        3,   2,
+  "BMI",                        3,   2.3,
   "BloodPressure",              1,   1,
   "Insulin",                    0,   1,
   "SkinThickness",              3,   1,
   "Outcome",                    2,   0
-) %>% 
+)
+
+# Extra stuff to get the sus relationships in a different colour
+tg_annotated <- tg %>%
+  activate(edges) %>%
   mutate(
-    across(c(x, y), ~ .x * 0.3)
+    blacklisted = ifelse(
+        paste(.N()$name[from], .N()$name[to]) %in% 
+          paste(blacklist$from, blacklist$to),
+        'Sus',
+        'OK'
+    )
   )
 
-layout <- create_layout(tg, layout = "manual",
-  x = node_positions$x[match(tg %>% pull(name), node_positions$name)],
-  y = node_positions$y[match(tg %>% pull(name), node_positions$name)]
-)
+layout <- tg_annotated %>%
+  activate(nodes) %>%
+  # If you don't want coloured edges all you really need is this part...
+  left_join(node_positions, by = "name") %>%
+  create_layout(layout = "manual", x = .$x, y = .$y) %>%
+  # Split this variable name onto multiple lines
+  mutate(name = ifelse(name != 'DiabetesPedigreeFunction', name, 'Diabetes\nPedigree\nFunction'))
 
+# Use ggpraph to plot the graph, mapping aesthetics to edges, etc
 ggraph(layout) +
     geom_edge_diagonal(
-        arrow = arrow(length = unit(2, "mm")), 
-        end_cap = circle(12, "mm"),
-        colour = "#888888"
+        aes(colour = blacklisted),
+        arrow = arrow(length = unit(2, "mm"), type = 'closed'), 
+        end_cap = circle(12, "mm")
     ) +
-    geom_node_point(size = 30) +
+    geom_node_point(size = 30, colour = 'grey20') +
     geom_node_text(
         aes(label = name), 
-        colour = "orange", 
+        colour = palette$teal, 
         family = "space_grotesk", 
-        size = 3
+        size = 3,
+        fontface = "bold"
     ) +
+    scale_edge_colour_manual(values = c("Sus" = palette$pink, "OK" = palette$grey)) +
     theme_graph() +
-    coord_cartesian(
-        xlim = c(-0.2, 1.3),
-        ylim = c(-0.1, 1.3)
-    )
-
-
-tg0 <- tidygraph::as_tbl_graph(dag0)
-
-layout0 <- create_layout(tg0, layout = "manual",
-  x = node_positions$x[match(tg0 %>% pull(name), node_positions$name)],
-  y = node_positions$y[match(tg0 %>% pull(name), node_positions$name)]
-)
-
-ggraph(layout0) +
-    geom_edge_diagonal(
-        arrow = arrow(length = unit(2, "mm")), 
-        end_cap = circle(12, "mm"),
-        colour = "#888888"
+    theme(
+        plot.title      = element_text(hjust = 0.5, family = "space_grotesk"), 
+        plot.subtitle   = element_text(hjust = 0.5, family = "space_grotesk"), 
+        legend.position = 'bottom'
     ) +
-    geom_node_point(size = 30) +
-    geom_node_text(
-        aes(label = name), 
-        colour = "orange", 
-        family = "space_grotesk", 
-        size = 3
-    ) +
-    theme_graph() +
     coord_cartesian(
-        xlim = c(-0.2, 1.3),
-        ylim = c(-0.1, 1.3)
+        xlim = c(-0.67, 4.33),
+        ylim = c(-0.33, 4.33)
     ) +
     labs(
-        title = 'Learned Bayesian Network before blacklisting'
+        title       = 'Learned Bayesian Network before blacklisting',
+        subtitle    = 'Pima Indians dataset',
+        edge_colour = element_blank()
     )
+
+ggsave(
+  file.path('plots', "bn-before-bl.jpg"),
+  device = 'jpg',
+  width = plot_dim$width,
+  height = plot_dim$height * 1.8,
+  units = 'px',
+  dpi = 250
+)
+
+# layout_w_bl <- tg_w_bl %>%
+#   left_join(node_positions, by = "name") %>%
+#   create_layout(layout = "manual", x = .$x, y = .$y)
+
+# ggraph(layout_w_bl) +
+#     geom_edge_diagonal(
+#         arrow = arrow(length = unit(2, "mm"), type = 'closed'), 
+#         end_cap = circle(12, "mm"),
+#         colour = palette$grey
+#     ) +
+#     geom_node_point(size = 30, colour = 'grey20') +
+#     geom_node_text(
+#         aes(label = name), 
+#         colour = palette$teal, 
+#         family = "space_grotesk", 
+#         size = 3,
+#         fontface = "bold"
+#     ) +
+#     theme_graph() +
+#     theme(
+#         plot.title = element_text(hjust = 0.5, family = "space_grotesk"), 
+#         plot.subtitle = element_text(hjust = 0.5, family = "space_grotesk")
+#     ) +
+#     coord_cartesian(
+#         xlim = c(-0.67, 4.33),
+#         ylim = c(-0.33, 4.33)
+#     ) +
+#     labs(
+#         title = 'Learned Bayesian Network, with prior knowledge',
+#         subtitle = 'Pima Indians dataset'
+#     )
+
+# Get arc strengths from bnlearn obj
+arc_strengths <- arc.strength(diabetes_hc_w_blacklist, data = diabetes, criterion = "bic-g") %>%
+  as_tibble()
+
+# Annotate edges with strength before creating layout
+tg_w_bl_annotated <- tg_w_bl %>%
+  activate(edges) %>%
+  mutate(
+    strength = arc_strengths$strength[
+      match(
+        paste(.N()$name[from], .N()$name[to]),
+        paste(arc_strengths$from, arc_strengths$to)
+      )
+    ]
+  )
+
+layout_w_bl <- tg_w_bl_annotated %>%
+  activate(nodes) %>%
+  left_join(node_positions, by = "name") %>%
+  create_layout(layout = "manual", x = .$x, y = .$y) %>% 
+  mutate(name = ifelse(name != 'DiabetesPedigreeFunction', name, 'Diabetes\nPedigree\nFunction'))
+
+ggraph(layout_w_bl) +
+    geom_edge_diagonal(
+        aes(alpha = abs(strength)),
+        arrow = arrow(length = unit(2, "mm"), type = 'closed'), 
+        end_cap = circle(12, "mm"),
+    ) +
+    geom_node_point(size = 30, colour = 'grey20') +
+    geom_node_text(
+        aes(label = name), 
+        colour = palette$teal, 
+        family = "space_grotesk", 
+        size = 3,
+        fontface = "bold"
+    ) +
+    scale_edge_alpha(range = c(0.2, 1), guide = "none") +
+    theme_graph() +
+    theme(
+        plot.title      = element_text(hjust = 0.5, family = "space_grotesk"), 
+        plot.subtitle   = element_text(hjust = 0.5, family = "space_grotesk"),
+        plot.caption    = element_text(hjust = 0.5, family = "space_grotesk"),
+        legend.position = 'none'
+    ) +
+    coord_cartesian(
+        xlim = c(-0.67, 4.33),
+        ylim = c(-0.33, 4.33)
+    ) +
+    labs(
+        title    = 'Learned Bayesian Network, with prior knowledge',
+        subtitle = 'Pima Indians dataset',
+        caption  = 'Edge transparency reflects relationship strength,\nmeasured by BIC score contribution.'
+    )
+
+ggsave(
+  file.path('plots', "bn-after-bl.jpg"),
+  device = 'jpg',
+  width = plot_dim$width,
+  height = plot_dim$height * 1.8,
+  units = 'px',
+  dpi = 250
+)
+
+
+# # Inference ----
+
+# fitted <- bn.fit(diabetes_hc_w_blacklist, data = diabetes)
+# cpquery(fitted, event = (Outcome >= 0.5), evidence = (Glucose > 140), n = 1e6)
+# #> [1] 0.6082396
+
+# diabetes %>% 
+#   group_by(Outcome) %>% 
+#   tally() %>% 
+#   mutate(prob = n / sum(n))
